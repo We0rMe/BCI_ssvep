@@ -14,8 +14,8 @@ from data_preprocess.preprocess import window_samples
 from data_preprocess.random_windows import RandomWindows
 from train import (
     archive_method, atomic_write, check_archive, configure_runtime, fold_directory, input_shapes, loso_splits, model_module,
-    experiment_args, experiment_inputs, model_config, model_devices, parallel_model, prediction_logits, read_archive, runtime_details, save_text,
-    subject_loader, training_settings,
+    experiment_args, model_config, model_devices, model_window, parallel_model, prediction_logits, read_archive, runtime_details, save_text,
+    subject_loader, training_settings, build_fold_model,
 )
 
 
@@ -79,6 +79,7 @@ def evaluate_model(name, archive, plan, checkpoint_dir, output_dir, device, cuda
     predictions = {"labels": labels, "block_ids": archive["block_ids"]}
     for count in plan["window_samples"]:
         network, inputs = None, None
+        model_source_count = None
         all_logits, tested, window_starts = [], [], []
         for split in plan["splits"]:
             subject = split["test"]
@@ -89,11 +90,14 @@ def evaluate_model(name, archive, plan, checkpoint_dir, output_dir, device, cuda
             complete = state["epoch"] == settings["EPOCHS"] if legacy else state["complete"]
             if not complete:
                 continue
-            if network is None:
-                inputs = experiment_inputs(module, archive, count, options, plan.get("window_sampling"),
-                                           plan.get("preprocess_id", 1))
-                model = module.build_model(input_shapes(inputs), num_classes, options).to(device)
+            if inputs is None:
+                inputs, window_options = model_window(module, archive, count, options, plan.get("window_sampling"),
+                                                      plan.get("preprocess_id", 1))
+            source_count = len(split["train"]) if hasattr(module, "source_groups") else None
+            if network is None or source_count != model_source_count:
+                model = build_fold_model(module, input_shapes(inputs), num_classes, window_options, split).to(device)
                 network = parallel_model(module, model, cuda_ids)
+                model_source_count = source_count
             weight_key = "model" if plan.get("protocol") == "loso_final_epoch" else "best_model"
             model.load_state_dict(state[weight_key])
             if isinstance(inputs, RandomWindows):

@@ -1,7 +1,7 @@
-"""Benchmark 固定窗 iFuzzyTL。学习率是单模型、单卡的峰值。"""
+"""Benchmark iFuzzyTL。学习率是单模型、单卡的峰值。"""
 
 BATCH_SIZE = 64
-LEARNING_RATE = 5e-4
+LEARNING_RATE = 1e-3
 EPOCHS = 800
 OPTIMIZER = "adamw"
 ADAM_BETAS = (0.9, 0.95)
@@ -12,8 +12,9 @@ SCHEDULER = "warmup_cosine"
 WARMUP_EPOCHS = 20
 
 SETTINGS = {
-    "spatial_rules": 10,
-    "temporal_rules": 10,
+    "log_width_weight_decay": 0.0,  # 两层的高斯宽度仅由分类损失学习
+    "spatial_rules": 3,
+    "temporal_rules": 3,
     "dropout": 0.3,
     # 初始宽度按特征数的四次方根放大，缓解长窗初期规则权重过于集中的问题。
     "spatial_width_scale": 2.0,

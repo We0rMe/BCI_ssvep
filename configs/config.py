@@ -1,11 +1,11 @@
 from data_preprocess.config import NUM_SUBJECTS, OUTPUT_FILES
 
 MODELS = ("ifuzzytl",)
-WINDOW_MODE = "random"  # fixed 固定前置窗；random 每轮重新取窗
+WINDOW_MODE = "fixed"  # fixed 固定前置窗；random 每轮重新取窗
 RANDOM_START_SECONDS = 0.64  # 相对整条 trial；设为 0.64 可排除刺激开始后的 140 ms
 RANDOM_WINDOWS_PER_EPOCH = 12000
 PREPROCESS_IDS = (1,)  # (1,) 先截窗；(2,) 先滤波；(1, 2) 依次独立运行
-RESULT_NAME = "ifuzzytl_random_window"  # 训练和评估均使用 results/<RESULT_NAME>/
+RESULT_NAME = "ifuzzytl_random_window_wd0"  # 训练和评估均使用 results/<RESULT_NAME>/
 DEVICE = "cuda"  # "cpu" 或 "cuda"
 CUDA_DEVICE_IDS = (0,)  # 双卡示例 (0, 1)，按 MODELS 顺序轮流分配，每个模型仅用一张卡
 

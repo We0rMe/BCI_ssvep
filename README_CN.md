@@ -85,6 +85,8 @@ iFuzzyTL 预印本补充材料 I-A 写明 Benchmark 每条 trial 的有效刺激
 
 ### iFuzzyTL 固定前置窗实验
 
+当前随机窗对照只运行 S1 留出折，训练使用 S2–S35，分别测试 500 ms 和 1 s。相对上一轮，空间层和时间层的 `log_width_weight_decay` 设为 0，其余参数沿用 AdamW 权重衰减 0.05。随机窗下界为 0.64 s，每轮 12,000 窗，batch 为 64，峰值学习率 5e-4，线性预热 20 轮，共 800 轮。结果目录是 `results/ifuzzytl_random_width_wd0_s01/random_windows/`。500 ms 的逐轮日志位于该目录下的 `ifuzzytl/125pt_s01/artifacts/training.log`。
+
 默认实验使用预处理 1，从每个 trial 第 160 点（从零计数）起取 125 或 250 点，在窗内完成 8–64 Hz 滤波。模型直接读取 `eeg_125` 和 `eeg_250`。每折从头学习规则中心、宽度、投影和分类头，仅使用 34 名训练被试的 8,160 条固定窗。留出被试的 240 条固定窗用于末轮评估。论文在训练与测试时都随机取窗，其 Benchmark 的 62.22%（500 ms）和 85.81%（1 s）仅供跨协议参考。项目内比较使用同一预处理的逐被试 ACC 和 ITR。[IEEE 正式版](https://doi.org/10.1109/TSMC.2025.3614244) · [预印本补充材料 I-C](https://arxiv.org/pdf/2410.12267v1)
 
 模型按 IEEE 图 2 和式（10）、（13）、（15）独立实现。空间层将每个电极的整窗波形投影后，与形状为 `[规则数, 采样点]` 的中心比较。时间层接收转置后的结果，对每个时间点与 `[规则数, 电极数]` 的中心比较。每条规则都有独立的查询和值投影，负的高斯距离沿规则轴做 softmax，再加权求和。时间平均池化后使用两层 MLP，隐藏宽度为 9，ReLU、dropout 0.3，输出 40 类 logits。两层各用 10 条规则。
@@ -163,6 +165,23 @@ results/benchmark_loso34/
 每个 epoch 保存 Loss、ACC、学习率和训练耗时，并更新曲线。同名实验重复执行 `python train.py` 会从上一个已提交的 epoch 恢复，已完成的折会跳过。FB 的 checkpoint 还记录训练阶段。数据、设备或训练配置有变时，更换 `RESULT_NAME` 或通过 `--run-dir` 选择新目录。
 
 `evaluate.py` 只评估已完成的折。新实验加载末轮权重，历史实验按原协议加载最佳验证权重。逐被试计算 ACC、ITR，再按模型和窗长汇总均值 ± 总体标准差。ITR 的选择时间取 `d + 0.5 s`，准确率低于或等于机会水平时记为 0。计划折数全完成后显示汇总值。
+
+## MTSNet 跨窗蒸馏实验
+
+从项目根目录运行。实验固定使用预处理 1。每折读取 `results/mtsnet_constant_std` 中同一留出被试对应的 1000 ms 教师，仅对本折训练被试生成软标签。学生使用独立裁窗、滤波和标准化的 500 ms 输入。训练设置取自 `configs/mtsnet_config.py`，蒸馏温度为 2，交叉熵和温度平方修正后的 KL 损失各占一半。
+
+```text
+python -m experiments.mtsnet_distill --preflight
+python -m experiments.mtsnet_distill
+```
+
+先核对 `smoke_test/output/mtsnet_distill/gpu_report.json`，默认学生输入应为 `[64, 9, 125]` 和 `[64, 9, 560]`。第二条命令从断点续训，完成后自动评估学生，将 ACC、ITR 和相对基线的逐被试配对汇总写入 `results/mtsnet_distill/report.md`。可用 `--teacher-dir` 指定来源实验，`--run-dir` 指定新的结果目录，`--evaluate-only` 单独评估学生。部署时按实验清单构建普通 125 点 MTSNet，加载学生 checkpoint 的 `model` 权重。CPU 冒烟命令为 `python -m smoke_test.check_mtsnet_distill`。
+
+## MTSNet 跨被试训练
+
+`python -m experiments.mtsnet_dg` 在预处理 1、固定前置窗下分别从头训练并评估 `ce`、`adversarial`、`prototype`。两种窗长和 LOSO 评估沿用共用脚本，运行清单与断点按组写入 `results/mtsnet_dg/<组名>/`。用 `--objectives prototype` 单跑一组，`--preflight` 运行所选组的 GPU 预检，`--evaluate-only` 重评已完成的折。更换种子或配方时用 `--run-dir` 指定对应目录。
+
+三组共用标准化 MTSNet。对抗组预测折内源被试 ID，身份头正常优化，传回主干的身份梯度乘以 −0.1。原型组每轮先关闭 dropout，用本折训练数据构建“被试 × 刺激”特征均值，扣除当前被试后对其他被试等权平均。训练时用 40 类余弦匹配交叉熵作辅助损失，温度和损失权重初值均为 0.1。以上参数在 `configs/mtsnet_dg_config.py` 中设置。可选组 `prototype_shuffled` 在每个刺激类别内固定打乱源被试分组，保持各组试次数。所有组在测试时只从当前窗计算刺激分类分数。
 
 ## 使用旧 EEG-Deformer 权重
 

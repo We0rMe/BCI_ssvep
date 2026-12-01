@@ -11,27 +11,33 @@ from data_preprocess import config as data_config
 from data_preprocess.preprocess import window_samples
 from data_preprocess.random_windows import RandomWindows, sampling_config
 from train import (
-    archive_method, batch_step, check_archive, configure_runtime, input_shapes, loso_splits, make_optimizer, experiment_args, model_devices,
-    experiment_inputs, make_scheduler, model_module, parallel_model, runtime_details, model_config, set_seed, subject_loader, training_settings,
+    archive_method, batch_step, build_fold_model, check_archive, configure_runtime, input_shapes, loso_splits, make_optimizer, experiment_args, model_devices,
+    model_window, make_scheduler, model_module, parallel_model, runtime_details, model_config, set_seed, fixed_training_loader, training_settings,
 )
 
 
-def probe(module, options, inputs, labels, subject_ids, split, device, cuda_ids, settings):
+def probe(module, options, inputs, labels, subject_ids, split, device, cuda_ids, settings,
+          *, make_loader=None, step=batch_step):
     set_seed(settings["SEED"], cuda_ids)
     shuffle = torch.Generator().manual_seed(settings["SEED"])
     batch_size = settings["BATCH_SIZE"]
-    if isinstance(inputs, RandomWindows):
+    if make_loader is not None:
+        loader = make_loader(shuffle)
+        size = len(loader.dataset)
+    elif isinstance(inputs, RandomWindows):
         selection = inputs.draw(split, settings["SEED"], epoch=0)
         loader = inputs.batches(selection, batch_size)
         size = len(selection[1])
     else:
-        loader = subject_loader(inputs, labels, subject_ids, split["train"], batch_size, device, shuffle)
+        loader = fixed_training_loader(module, options, inputs, labels, subject_ids, split, settings, device, shuffle)
         size = len(loader.dataset)
     if size // batch_size < config.GPU_WARMUP_BATCHES + config.GPU_PROBE_BATCHES + 1:
         raise ValueError("训练样本不足以提供完整的预热和计时 batch")
     batches = iter(loader)
     shapes = input_shapes(inputs)
-    model = module.build_model(shapes, data_config.NUM_CLASSES, options).to(device)
+    model = build_fold_model(module, shapes, data_config.NUM_CLASSES, options, split).to(device)
+    if hasattr(module, "prepare_epoch"):
+        module.prepare_epoch(model, loader, device)
     network = parallel_model(module, model, cuda_ids)
     optimizer = make_optimizer(model, settings)
     if settings["SCHEDULER"] == "warmup_cosine":
@@ -45,7 +51,7 @@ def probe(module, options, inputs, labels, subject_ids, split, device, cuda_ids,
             torch.cuda.synchronize(index)
 
     for _ in range(config.GPU_WARMUP_BATCHES):
-        batch_step(network, next(batches), device, optimizer, auxiliary_loss)
+        step(network, next(batches), device, optimizer, auxiliary_loss)
     synchronize()
     for index in cuda_ids:
         torch.cuda.reset_peak_memory_stats(index)
@@ -56,7 +62,7 @@ def probe(module, options, inputs, labels, subject_ids, split, device, cuda_ids,
         batch = next(batches)
         started = perf_counter()
         prepare_times.append(1000 * (started - before_batch))
-        loss, _, _ = batch_step(network, batch, device, optimizer, auxiliary_loss)
+        loss, _, _ = step(network, batch, device, optimizer, auxiliary_loss)
         synchronize()
         durations.append(1000 * (perf_counter() - started))
         if not torch.isfinite(loss):
@@ -74,7 +80,7 @@ def probe(module, options, inputs, labels, subject_ids, split, device, cuda_ids,
     if cuda_ids and ProfilerActivity.CUDA in supported_activities():
         activities.append(ProfilerActivity.CUDA)
     with profile(activities=activities, acc_events=True) as trace:
-        loss, _, _ = batch_step(network, next(batches), device, optimizer, auxiliary_loss)
+        loss, _, _ = step(network, next(batches), device, optimizer, auxiliary_loss)
         synchronize()
     hook.remove()
     if not torch.isfinite(loss) or any(
@@ -122,10 +128,14 @@ def probe_dataset(names, method, data_file, directory):
             device, assigned = configure_runtime(assignments[name])
             results = {"warmup_batches": config.GPU_WARMUP_BATCHES, "timed_batches": config.GPU_PROBE_BATCHES,
                        "runtime": runtime_details(device, assigned), "windows": {}}
+            name_for_log = name
+            if "objective" in options:
+                results["objective"] = options["objective"]
+                name_for_log = f"{name} ({options['objective']})"
             for count in counts:
-                print(f"正在检查 {name} / {count}pt / {assigned}", flush=True)
-                inputs = experiment_inputs(module, archive, count, options, sampling, method)
-                results["windows"][str(count)] = probe(module, options, inputs, labels, subject_ids,
+                print(f"正在检查 {name_for_log} / {count}pt / {assigned}", flush=True)
+                inputs, window_options = model_window(module, archive, count, options, sampling, method)
+                results["windows"][str(count)] = probe(module, window_options, inputs, labels, subject_ids,
                                                        split, device, assigned, settings)
                 del inputs
             report["models"][name] = results

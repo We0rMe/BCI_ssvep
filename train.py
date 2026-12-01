@@ -110,10 +110,14 @@ def read_archive(source):
     return np.load(source, allow_pickle=False), digest
 
 
-def subject_loader(inputs, labels, subject_ids, selected_ids, batch_size, device, generator=None):
+def subject_loader(inputs, labels, subject_ids, selected_ids, batch_size, device, generator=None, *, groups=None):
     indices = {int(subject_id): index for index, subject_id in enumerate(subject_ids)}
     selection = [indices[subject_id] for subject_id in selected_ids]
     values = [torch.from_numpy(array[selection].reshape(-1, *array.shape[2:])) for array in inputs]
+    if groups is not None:
+        if groups.shape != (len(selection), len(labels)):
+            raise ValueError("域标签须与选中被试及试次逐一对应")
+        values.append(torch.from_numpy(groups.reshape(-1)))
     targets = torch.from_numpy(np.tile(labels, len(selection)))
     return DataLoader(
         TensorDataset(*values, targets), batch_size=batch_size, shuffle=generator is not None,
@@ -121,10 +125,28 @@ def subject_loader(inputs, labels, subject_ids, selected_ids, batch_size, device
     )
 
 
+def fixed_training_loader(module, options, inputs, labels, subject_ids, split, settings, device, shuffle):
+    sources = split["train"]
+    groups = None
+    if hasattr(module, "source_groups"):
+        if split.get("test") in sources or len(set(sources)) != len(sources):
+            raise ValueError("训练被试须唯一，且须排除外层留出被试")
+        groups = module.source_groups(options, sources, labels, settings["SEED"])
+    return subject_loader(inputs, labels, subject_ids, sources, settings["BATCH_SIZE"], device, shuffle,
+                          groups=groups)
+
+
 def input_shapes(inputs):
     if isinstance(inputs, RandomWindows):
         return inputs.shapes()
     return tuple(array.shape[2:] for array in inputs)
+
+
+def build_fold_model(module, shapes, classes, options, split):
+    if hasattr(module, "source_groups"):
+        # 内层留人验证也按实际训练人数构建身份头和原型表。
+        options = dict(options, num_sources=len(split["train"]))
+    return module.build_model(shapes, classes, options)
 
 
 def prepare_inputs(module, archive, count, options):
@@ -139,6 +161,13 @@ def experiment_inputs(module, archive, count, options, sampling, method):
     if sampling:
         return RandomWindows(module, archive, count, options, sampling, method)
     return prepare_inputs(module, archive, count, options)
+
+
+def model_window(module, archive, count, options, sampling, method):
+    # 同一窗长的刺激模板由所有被试和折共用，不沿试次轴复制。
+    if hasattr(module, "window_settings"):
+        options = module.window_settings(archive, count, options, sampling)
+    return experiment_inputs(module, archive, count, options, sampling, method), options
 
 
 def set_seed(seed, cuda_ids):
@@ -212,7 +241,7 @@ def batch_step(network, batch, device, optimizer=None, auxiliary_loss=None, band
     return loss.detach(), correct, targets.numel()
 
 
-def run_epoch(network, loader, device, optimizer, auxiliary_loss, band):
+def run_epoch(network, loader, device, optimizer, auxiliary_loss, band, step=batch_step):
     training = optimizer is not None
     network.train(training)
     loss_sum = torch.zeros((), device=device)
@@ -220,7 +249,7 @@ def run_epoch(network, loader, device, optimizer, auxiliary_loss, band):
     examples = 0
     with torch.set_grad_enabled(training):
         for batch in loader:
-            loss, matches, size = batch_step(network, batch, device, optimizer, auxiliary_loss, band)
+            loss, matches, size = step(network, batch, device, optimizer, auxiliary_loss, band)
             loss_sum += loss * size
             correct += matches
             examples += size
@@ -243,7 +272,8 @@ def fold_summary(history):
     return history[-1]["train_acc"], sum(row["train_seconds"] for row in history)
 
 
-def train_fold(module, options, plan, settings, inputs, labels, subject_ids, split, fold_dir, device, cuda_ids):
+def train_fold(module, options, plan, settings, inputs, labels, subject_ids, split, fold_dir, device, cuda_ids,
+               *, make_loader=None, step=batch_step):
     artifacts = fold_dir / "artifacts"
     artifacts.mkdir(parents=True, exist_ok=True)
     checkpoint_file = artifacts / "checkpoint.pt"
@@ -259,10 +289,12 @@ def train_fold(module, options, plan, settings, inputs, labels, subject_ids, spl
 
     set_seed(settings["SEED"], cuda_ids)
     shuffle = torch.Generator().manual_seed(settings["SEED"])
-    model = module.build_model(input_shapes(inputs), data_config.NUM_CLASSES, options).to(device)
+    model = build_fold_model(module, input_shapes(inputs), data_config.NUM_CLASSES, options, split).to(device)
     random_windows = isinstance(inputs, RandomWindows)
-    if not random_windows:
-        train_loader = subject_loader(inputs, labels, subject_ids, split["train"], settings["BATCH_SIZE"], device, shuffle)
+    if make_loader is not None:
+        train_loader = make_loader(shuffle)
+    elif not random_windows:
+        train_loader = fixed_training_loader(module, options, inputs, labels, subject_ids, split, settings, device, shuffle)
     auxiliary_loss = None
     if hasattr(module, "joint_loss"):
         auxiliary_loss = lambda output, targets: module.joint_loss(output, targets, options)
@@ -298,7 +330,9 @@ def train_fold(module, options, plan, settings, inputs, labels, subject_ids, spl
             if random_windows:
                 selection = inputs.draw(split, settings["SEED"], epoch=len(history))
                 train_loader = inputs.batches(selection, settings["BATCH_SIZE"])
-            train_loss, train_acc = run_epoch(network, train_loader, device, optimizer, auxiliary_loss, band)
+            if hasattr(module, "prepare_epoch"):
+                module.prepare_epoch(model, train_loader, device)
+            train_loss, train_acc = run_epoch(network, train_loader, device, optimizer, auxiliary_loss, band, step)
             train_seconds = perf_counter() - started
             if not math.isfinite(train_loss):
                 raise FloatingPointError(f"{stage} 第 {stage_epoch} 轮出现非有限损失，已保留上一断点")
@@ -353,13 +387,13 @@ def train_model(name, manifest, archive, run_dir, device):
     results = []
     print(f"{name} 使用 {device}", flush=True)
     for count in manifest["window_samples"]:
-        inputs = experiment_inputs(module, archive, count, options, manifest.get("window_sampling"),
-                                   manifest.get("preprocess_id", 1))
+        inputs, window_options = model_window(module, archive, count, options, manifest.get("window_sampling"),
+                                              manifest.get("preprocess_id", 1))
         scores, seconds = [], 0.0
         for split in manifest["model_runs"][name]["splits"]:
             folder = fold_directory(model_dir, count, split["test"])
             print(f"\n{name} / {folder.name}", flush=True)
-            acc, elapsed = train_fold(module, options, plan, settings, inputs, labels, subject_ids,
+            acc, elapsed = train_fold(module, window_options, plan, settings, inputs, labels, subject_ids,
                                       split, folder, device, cuda_ids)
             scores.append(acc)
             seconds += elapsed

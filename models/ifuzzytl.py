@@ -38,10 +38,18 @@ class IFuzzyTL(nn.Module):
         super().__init__()
         self.spatial = FuzzyFilter(samples, settings["spatial_rules"], settings["spatial_width_scale"])
         self.temporal = FuzzyFilter(channels, settings["temporal_rules"], settings["temporal_width_scale"])
+        self.log_width_weight_decay = settings.get("log_width_weight_decay")
         self.head = nn.Sequential(
             nn.Linear(channels, channels), nn.ReLU(), nn.Dropout(settings["dropout"]),
             nn.Linear(channels, num_classes),
         )
+
+    def optimizer_groups(self):
+        if self.log_width_weight_decay is None:
+            return self.parameters()  # 旧实验的 AdamW 只有一个参数组
+        widths = [self.spatial.log_width, self.temporal.log_width]
+        others = [p for p in self.parameters() if p is not widths[0] and p is not widths[1]]
+        return [{"params": others}, {"params": widths, "weight_decay": self.log_width_weight_decay}]
 
     def forward(self, eeg):
         spatial = self.spatial(eeg)                      # [批次, 电极, 时间]

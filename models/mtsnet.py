@@ -110,7 +110,7 @@ class MTSNet(nn.Module):
                 if isinstance(layer, (nn.Conv1d, nn.Linear)):
                     nn.init.normal_(layer.weight, std=0.01)
 
-    def forward(self, eeg, spectrum):
+    def fused_features(self, eeg, spectrum):
         # 先做两路投影，再依次编码，使各层 Dropout 的调用顺序与作者一致。
         eeg = self.temporal[0](eeg)
         spectrum = self.spectral[0](spectrum)
@@ -119,7 +119,17 @@ class MTSNet(nn.Module):
         for index in range(1, len(self.spectral)):
             spectrum = self.spectral[index](spectrum)
         features = torch.cat((eeg, spectrum), dim=-1)
-        return self.classifier(self.fusion(features))
+        return self.fusion(features)
+
+    def encode_features(self, eeg, spectrum):
+        """取分类头 GELU 之后、末次 dropout 之前的试次表征。"""
+        features = self.fused_features(eeg, spectrum)
+        for index in range(len(self.classifier) - 2):
+            features = self.classifier[index](features)
+        return features
+
+    def forward(self, eeg, spectrum):
+        return self.classifier(self.fused_features(eeg, spectrum))
 
 
 def build_model(shapes, num_classes, settings):
