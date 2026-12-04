@@ -2,6 +2,27 @@
 
 本项目使用同一份 Benchmark 裁窗数据和同一套 LOSO 协议，比较 iFuzzyTL、SSVEPformer、SSVEPformer eKAN、FB-SSVEPformer、SpikeTFNet、EEG-Deformer、MTSNet 和 SsvepGPT 等模型。 [SSVEPformer 与 FB-SSVEPformer](https://arxiv.org/abs/2210.04172) · [EEG-Deformer](https://github.com/yi-ding-cs/EEG-Deformer) · [MTSNet 作者实现](https://github.com/lanzhen19/MTSNet/blob/main/MTSNet.py)
 
+## SSVEPformer 系列
+
+完整模型的网络与训练配方分别放在 `models/` 和 `configs/`。普通版、FB、eKAN、Spatial 沿用原标识。新模型 `spatial_harmonics` 在 Spatial 的电极组合之后，成对编码实部与虚部的局部谱形，再联合各候选刺激的前四阶谐波邻域和全频上下文。测试时仅需当前 EEG 窗，刺激表对所有试次相同。
+
+`shuffled_harmonics` 是同一网络的对照配置。它保留基频、每阶使用的频点集合以及候选的频率和初相位信息，只改变第 2 至 4 阶频点与候选的对应关系。两个配置分别从头训练。在共用配置为固定窗、预处理 1、种子 42、35 折时，从项目根目录执行：
+
+```powershell
+python -m smoke_test.check_gpu --models spatial_harmonics shuffled_harmonics
+python train.py --models spatial_harmonics shuffled_harmonics --run-dir results/spatial_harmonics
+python evaluate.py --run-dir results/spatial_harmonics
+```
+
+小实验集中在 `experiments/ssvepformer/`。下表的模块均可通过 `python -m experiments.ssvepformer.<子目录> --help` 查看入口。历史运行清单继续使用原模型标识。
+
+| 子目录 | 用途 | 历史模型或实验名 |
+| --- | --- | --- |
+| `template_head` | A/B/C 类别向量与刺激模板分类头 | `ssvep_match` |
+| `harmonic_residual` | 用谐波幅值或相位修正分类分数 | `ssvep_harmonic` |
+| `spatial_gain` | 对照频率增益和完整电极组合，共用正式 Spatial 滤波层 | `ssvepformer_gain`、`ssvepformer_spatial_controls` |
+| `subject_templates` | 源被试实测模板、个体差异与冻结 Spatial 的融合 | `ssvep_response_bank` 等 |
+
 ## 准备数据与运行
 
 从项目根目录执行以下命令。服务器环境使用 Python 3.12 和 `requirements.txt` 中的 CUDA 12.8 依赖。
@@ -166,6 +187,24 @@ results/benchmark_loso34/
 
 `evaluate.py` 只评估已完成的折。新实验加载末轮权重，历史实验按原协议加载最佳验证权重。逐被试计算 ACC、ITR，再按模型和窗长汇总均值 ± 总体标准差。ITR 的选择时间取 `d + 0.5 s`，准确率低于或等于机会水平时记为 0。计划折数全完成后显示汇总值。
 
+## MTSNet 白化与线性判别
+
+| 名称 | 实现位置 | 用途 |
+| --- | --- | --- |
+| `mtsnet_whitening` | `models/mtsnet_whitening.py`、`configs/mtsnet_whitening_config.py` | 在时域和复频谱入口共用逐试次空间白化矩阵，训练时学习混合强度。 |
+| `mtsnet_lda` | `models/mtsnet_lda.py`、`configs/mtsnet_lda_config.py` | 训练 MTSNet Spatial，并用同折源被试拟合收缩线性判别器。推断时将两路类别得分分别标准化，再等权融合。 |
+| `mtsnet_dg` | `experiments/mtsnet_dg/` | 对比交叉熵、被试对抗、真实身份原型和打乱身份原型。历史模型编号和运行命令均可继续使用。 |
+| `mtsnet_subspace` | `experiments/mtsnet_subspace/` | 用已存的 MTSNet Spatial 折外预测比较响应子空间及 LDA 白化开关，复用正式模型的 LDA 计算。 |
+
+两个正式模型均使用种子 42。采用预处理 1、固定窗，在项目根目录使用通用入口。以 LDA 为例：
+
+```powershell
+python train.py --models mtsnet_lda --run-dir results/mtsnet_lda/seed42
+python evaluate.py --models mtsnet_lda --run-dir results/mtsnet_lda/seed42
+```
+
+运行白化模型时将两条命令中的 `mtsnet_lda` 换成 `mtsnet_whitening`。复算已有对照使用 `python -m experiments.mtsnet_subspace` 或 `python -m experiments.mtsnet_subspace --signed`，分别写入 `results/mtsnet_subspace/seed42` 和 `results/mtsnet_lda/controls/seed42`。后者记录复用旧主干的对照分数，独立训练的权重保存在正式训练目录。
+
 ## MTSNet 跨窗蒸馏实验
 
 从项目根目录运行。实验固定使用预处理 1。每折读取 `results/mtsnet_constant_std` 中同一留出被试对应的 1000 ms 教师，仅对本折训练被试生成软标签。学生使用独立裁窗、滤波和标准化的 500 ms 输入。训练设置取自 `configs/mtsnet_config.py`，蒸馏温度为 2，交叉熵和温度平方修正后的 KL 损失各占一半。
@@ -177,11 +216,25 @@ python -m experiments.mtsnet_distill
 
 先核对 `smoke_test/output/mtsnet_distill/gpu_report.json`，默认学生输入应为 `[64, 9, 125]` 和 `[64, 9, 560]`。第二条命令从断点续训，完成后自动评估学生，将 ACC、ITR 和相对基线的逐被试配对汇总写入 `results/mtsnet_distill/report.md`。可用 `--teacher-dir` 指定来源实验，`--run-dir` 指定新的结果目录，`--evaluate-only` 单独评估学生。部署时按实验清单构建普通 125 点 MTSNet，加载学生 checkpoint 的 `model` 权重。CPU 冒烟命令为 `python -m smoke_test.check_mtsnet_distill`。
 
+## MTSNet 频率相关空间滤波
+
+`mtsnet_spatial`、`mtsnet_gain` 和 `mtsnet_rank2` 各有同名的模型文件和配置文件，使用共用训练、GPU 预检与评估入口。三者只改变频域入口的电极组合，均使用 8 个频率锚点。完整空间版学习各锚点的电极组合，增益版仅调整原电极组合的强弱，双方向版还允许每个虚拟通道学习两套跨频率共享的电极组合。跨窗蒸馏作为训练策略单独保留在 `experiments/mtsnet_distill/`。
+
+从项目根目录运行以下命令。使用预处理 1、固定窗 500 ms 和 1000 ms、种子 42、35 折 LOSO。先核对 `smoke_test/output/gpu_report.json` 的两个模型与两个窗长，再开始训练。
+
+```text
+python -m smoke_test.check_gpu --models mtsnet_gain mtsnet_rank2
+python train.py --models mtsnet_gain mtsnet_rank2 --run-dir results/mtsnet_spatial/controls/seed42
+python evaluate.py --run-dir results/mtsnet_spatial/controls/seed42
+```
+
+两组使用同一运行清单，检查点按模型、窗长和留出被试分别保存，汇总见本次运行目录的 `report.md`。重复训练命令可恢复断点。历史完整空间版仍可通过 `python evaluate.py --run-dir results/mtsnet_spatial/seed42` 评估。
+
 ## MTSNet 跨被试训练
 
-`python -m experiments.mtsnet_dg` 在预处理 1、固定前置窗下分别从头训练并评估 `ce`、`adversarial`、`prototype`。两种窗长和 LOSO 评估沿用共用脚本，运行清单与断点按组写入 `results/mtsnet_dg/<组名>/`。用 `--objectives prototype` 单跑一组，`--preflight` 运行所选组的 GPU 预检，`--evaluate-only` 重评已完成的折。更换种子或配方时用 `--run-dir` 指定对应目录。
+`python -m experiments.mtsnet_dg` 默认用种子 42 依次训练并评估 `ce`、`adversarial`、`prototype` 和 `prototype_shuffled`。预处理 1 的两个固定窗长（500、1000 ms）沿用共用 LOSO 评估，运行清单与断点按组写入 `results/mtsnet_dg/seed42/<组名>/`。用 `--objectives prototype` 单跑一组，`--preflight` 运行所选组的 GPU 预检，报告位于 `smoke_test/output/mtsnet_dg/seed42/<组名>/preflight/`。`--evaluate-only` 重评已完成的折，`--run-dir` 可覆盖输出根目录。
 
-三组共用标准化 MTSNet。对抗组预测折内源被试 ID，身份头正常优化，传回主干的身份梯度乘以 −0.1。原型组每轮先关闭 dropout，用本折训练数据构建“被试 × 刺激”特征均值，扣除当前被试后对其他被试等权平均。训练时用 40 类余弦匹配交叉熵作辅助损失，温度和损失权重初值均为 0.1。以上参数在 `configs/mtsnet_dg_config.py` 中设置。可选组 `prototype_shuffled` 在每个刺激类别内固定打乱源被试分组，保持各组试次数。所有组在测试时只从当前窗计算刺激分类分数。
+四组共用标准化 MTSNet。对抗组预测折内源被试 ID，身份头正常优化，传回主干的身份梯度乘以 −0.1。原型组每轮先关闭 dropout，用本折训练数据构建“被试 × 刺激”特征均值，扣除当前被试后对其他被试等权平均。训练时用 40 类余弦匹配交叉熵作辅助损失，温度和损失权重初值均为 0.1。以上参数在 `experiments/mtsnet_dg/config.py` 中设置。`prototype_shuffled` 在每个刺激类别内固定打乱源被试分组，保持各组试次数。所有组在测试时只从当前窗计算刺激分类分数。
 
 ## 使用旧 EEG-Deformer 权重
 

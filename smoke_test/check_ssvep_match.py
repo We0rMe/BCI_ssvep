@@ -10,10 +10,12 @@ import numpy as np
 import torch
 
 import train
-from configs import config, ssvep_match_config as cfg, ssvepformer_config
+from experiments.ssvepformer.template_head import config as cfg
+from configs import config, ssvepformer_config
 from data_preprocess import config as data
-from experiments import ssvep_match as experiment
-from models import ssvep_match, ssvepformer
+from experiments.ssvepformer.template_head import __main__ as experiment
+from experiments.ssvepformer.template_head import model as ssvep_match
+from models import ssvepformer
 
 
 def check_templates(archive, count):

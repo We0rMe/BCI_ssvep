@@ -11,10 +11,10 @@ import torch
 from torch.nn import functional as F
 
 import train
-from configs import config, mtsnet_dg_config as cfg
+from configs import config
 from data_preprocess import config as data
-from experiments import mtsnet_dg as experiment
-from models import mtsnet, mtsnet_dg as dg
+from experiments.mtsnet_dg import __main__ as experiment, config as cfg, model as dg
+from models import mtsnet
 from smoke_test import check_gpu
 
 
@@ -118,7 +118,7 @@ def run_check(directory):
 
     full, resumed = directory / "full", directory / "resumed"
     with (patch.object(data, "OUTPUT_FILES", {1: path}), patch.object(data, "NUM_SUBJECTS", 3),
-          patch.multiple(config, DEVICE="cpu", LOSO_FOLDS=1, WINDOW_MODE="random"),
+          patch.multiple(config, DEVICE="cpu", SEED=43, LOSO_FOLDS=1, WINDOW_MODE="random"),
           patch.multiple(cfg, EPOCHS=2, SETTINGS=settings)):
         # 走正式 --preflight 分发、折内加载器和优化步骤，只把执行设备替换为 CPU。
         with (patch.multiple(config, DEVICE="cuda", GPU_WARMUP_BATCHES=1, GPU_PROBE_BATCHES=1),
@@ -133,7 +133,7 @@ def run_check(directory):
                 window = report["windows"][count]
                 assert window["loss_and_gradients_finite"]
                 assert window["logits_per_device"]["cpu"]["shape"] == [16, 40]
-        run(full, "--objectives", *arms)
+        run(full)
         write_epoch = train.write_epoch
 
         def interrupt(*args):
@@ -150,6 +150,7 @@ def run_check(directory):
         for arm in arms:
             folder = full / arm
             manifest = json.loads((folder / "artifacts/run.json").read_text(encoding="utf-8"))
+            assert manifest["model_runs"]["mtsnet_dg"]["settings"]["SEED"] == 42
             recorded = manifest["models"]["mtsnet_dg"]
             assert recorded["objective"] == ("prototype" if arm == "prototype_shuffled" else arm)
             assert recorded["shuffle_prototype_groups"] == (arm == "prototype_shuffled")

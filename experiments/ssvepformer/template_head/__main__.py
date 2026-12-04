@@ -3,7 +3,8 @@
 import argparse
 from pathlib import Path
 
-from configs import config, ssvep_match_config
+from configs import config
+from . import config as ssvep_match_config
 from data_preprocess import config as data_config
 from evaluate import evaluate_experiment
 from train import train_experiment

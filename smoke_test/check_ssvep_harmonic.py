@@ -9,10 +9,12 @@ import numpy as np
 import torch
 
 import train
-from configs import config, ssvep_harmonic_config as cfg
+from experiments.ssvepformer.harmonic_residual import config as cfg
+from configs import config
 from data_preprocess import config as data
-from experiments import ssvep_harmonic as experiment
-from models import ssvep_harmonic as harmonic, ssvepformer
+from experiments.ssvepformer.harmonic_residual import __main__ as experiment
+from experiments.ssvepformer.harmonic_residual import model as harmonic
+from models import ssvepformer
 
 
 def check(directory):

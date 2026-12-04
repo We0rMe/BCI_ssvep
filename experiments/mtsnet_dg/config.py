@@ -1,10 +1,12 @@
-"""共享标准化 MTSNet 的训练配方，按 objective 选择源被试监督。"""
+"""四组源被试监督消融共享标准化 MTSNet 的训练配方。"""
 
 from configs.mtsnet_config import (
     BATCH_SIZE, EPOCHS, LEARNING_RATE, OPTIMIZER, SCHEDULER, SETTINGS as MTSNET_SETTINGS,
     SGD_MOMENTUM, WEIGHT_DECAY,
 )
 
+
+SEED = 42
 
 SETTINGS = {
     **MTSNET_SETTINGS,

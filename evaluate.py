@@ -283,7 +283,13 @@ def evaluate_experiment(data_file, run_dir, legacy_run=None, legacy_data_file=No
 
 if __name__ == "__main__":
     _, directory = experiment_args()
-    eeg_config = model_config("eeg-deformer")
+    # EEG-Deformer 可被移出正式模型目录，其他模型的常规评估仍由 run.json 驱动。
+    try:
+        eeg_config = model_config("eeg-deformer")
+    except ModuleNotFoundError as error:
+        if error.name != "configs.eeg-deformer_config":
+            raise
+        eeg_config = None
     for method, data_file, run_dir in config.experiment_datasets(directory):
-        evaluate_experiment(data_file, run_dir, eeg_config.LEGACY_EEG_RUN_DIR,
-                            eeg_config.LEGACY_EEG_DATA_FILE, method)
+        evaluate_experiment(data_file, run_dir, getattr(eeg_config, "LEGACY_EEG_RUN_DIR", None),
+                            getattr(eeg_config, "LEGACY_EEG_DATA_FILE", None), method)

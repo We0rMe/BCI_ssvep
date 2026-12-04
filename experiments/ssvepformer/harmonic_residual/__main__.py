@@ -3,7 +3,8 @@
 import argparse
 from pathlib import Path
 
-from configs import config, ssvep_harmonic_config
+from configs import config
+from . import config as ssvep_harmonic_config
 from data_preprocess import config as data
 from evaluate import evaluate_experiment
 from train import train_experiment

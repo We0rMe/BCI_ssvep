@@ -34,7 +34,7 @@ EPOCH_COLUMNS = (
 
 def training_settings(model_cfg):
     settings = {
-        "SEED": config.SEED, "LOSO_FOLDS": config.LOSO_FOLDS,
+        "SEED": getattr(model_cfg, "SEED", config.SEED), "LOSO_FOLDS": config.LOSO_FOLDS,
         "BATCH_SIZE": model_cfg.BATCH_SIZE, "OPTIMIZER": model_cfg.OPTIMIZER,
         "LEARNING_RATE": model_cfg.LEARNING_RATE, "WEIGHT_DECAY": model_cfg.WEIGHT_DECAY,
         "SGD_MOMENTUM": model_cfg.SGD_MOMENTUM, "ITR_GAZE_SECONDS": config.ITR_GAZE_SECONDS,
@@ -68,11 +68,25 @@ def experiment_args():
     return names, directory
 
 
+EXPERIMENT_PACKAGES = {
+    "mtsnet_dg": "mtsnet_dg",
+    "ssvep_match": "ssvepformer.template_head",
+    "ssvep_harmonic": "ssvepformer.harmonic_residual",
+    "ssvepformer_gain": "ssvepformer.spatial_gain",
+}
+
+
 def model_config(name):
+    if name in EXPERIMENT_PACKAGES:
+        return import_module(f"experiments.{EXPERIMENT_PACKAGES[name]}.config")
     return import_module(f"configs.{name}_config")
 
 
 def model_module(name):
+    if name in EXPERIMENT_PACKAGES:
+        return import_module(f"experiments.{EXPERIMENT_PACKAGES[name]}.model")
+    if name == "shuffled_harmonics":
+        return import_module("models.spatial_harmonics")
     if not name.replace("-", "_").isidentifier():
         raise ValueError(f"模型名 {name} 须对应 models 下的一个脚本")
     return import_module(f"models.{name}")
